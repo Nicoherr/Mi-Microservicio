@@ -3,13 +3,17 @@
 # Stage 1: Build application usando imagen base con Gradle instalado
 FROM gradle:8.14-jdk17-alpine AS builder
 WORKDIR /app
+USER root
+RUN chown gradle:gradle /app
+USER gradle
+ENTRYPOINT []
 
 # Copy gradle configuration files first for caching
-COPY build.gradle.kts settings.gradle.kts ./
+COPY --chown=gradle:gradle build.gradle.kts settings.gradle.kts ./
 RUN gradle dependencies --no-daemon || true
 
 # Copy source code and build bootJar
-COPY src src
+COPY --chown=gradle:gradle src src
 RUN gradle bootJar --no-daemon -x test
 
 # Stage 2: Runtime image lightweight & secure
@@ -20,7 +24,7 @@ WORKDIR /app
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
 # Copy compiled jar from builder stage
-COPY --from=builder /app/build/libs/*.jar app.jar
+COPY --from=builder /app/build/libs/product-service-0.0.1-SNAPSHOT.jar app.jar
 RUN chown -R appuser:appgroup /app
 
 USER appuser

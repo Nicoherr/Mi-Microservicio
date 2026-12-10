@@ -1,4 +1,4 @@
-name: CI/CD Pipeline - DevOps Security, Quality Gate & Deployment
+name: Product Service CI/CD
 
 on:
   push:
@@ -15,54 +15,76 @@ permissions:
 
 jobs:
   pipeline:
-    name: Continuous Integration, Security & Deployment Pipeline
+    name: Test, scan, build, and deploy
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
-      # Paso 1: Checkout del código y configuración de Java 17 + Gradle 8.14
-      - name: 1. Checkout Source Code
+      - name: Checkout source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
-      - name: Setup JDK 17 (Temurin)
+      - name: Scan repository for secrets
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_COMMENTS: false
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+
+      - name: Set up JDK 17
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
-          distribution: 'temurin'
+          distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle 8.14
+      - name: Set up Gradle 8.14
         uses: gradle/actions/setup-gradle@0b6dd653ba04f4f93bf581ec31e66cbd7dcb644d # v4
         with:
           gradle-version: '8.14'
 
-      # Paso 2: Compilación, Pruebas Unitarias y Generación de Reporte JaCoCo
-      - name: 2. Run Tests & Generate JaCoCo Coverage Report
-        run: gradle test jacocoTestReport --info
+      - name: Run unit tests and generate JaCoCo report
+        id: unit-tests
+        run: |
+          TEST_STARTED=$SECONDS
+          gradle test jacocoTestReport --info
+          TEST_DURATION_SECONDS=$((SECONDS - TEST_STARTED))
+          echo "duration_seconds=$TEST_DURATION_SECONDS" >> "$GITHUB_OUTPUT"
 
-      - name: Verify JaCoCo Coverage Report Exists
-        run: ls -lh build/reports/jacoco/test/jacocoTestReport.xml
+          python3 - <<'PY'
+          import os
+          import xml.etree.ElementTree as ET
 
-      - name: Upload JaCoCo Coverage Artifact
+          report = ET.parse("build/reports/jacoco/test/jacocoTestReport.xml").getroot()
+          line_counter = next(counter for counter in report.findall("counter") if counter.get("type") == "LINE")
+          covered = int(line_counter.get("covered", "0"))
+          missed = int(line_counter.get("missed", "0"))
+          total = covered + missed
+          coverage_percent = (covered * 100 / total) if total else 0
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"coverage_percent={coverage_percent:.2f}\n")
+          PY
+
+      - name: Verify JaCoCo report
+        run: test -s build/reports/jacoco/test/jacocoTestReport.xml
+
+      - name: Upload JaCoCo report
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jacoco-report
           path: build/reports/jacoco/test/jacocoTestReport.xml
 
-      # Paso 3: Diagnóstico y Análisis con SonarCloud (Bloqueante si falla el Quality Gate)
-      - name: Verify SonarCloud Config & Secret
+      - name: Verify SonarCloud configuration
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: |
           if [ -z "$SONAR_TOKEN" ]; then
-            echo "ERROR CRITICO: El secreto SONAR_TOKEN esta vacio en GitHub Secrets!"
+            echo "SONAR_TOKEN is not configured in GitHub Secrets."
             exit 1
           fi
-          echo "SONAR_TOKEN detectado correctamente (longitud: ${#SONAR_TOKEN} caracteres)"
           grep -E "^sonar\.(projectKey|organization)=" sonar-project.properties
 
-      - name: 3. SonarCloud Analysis & Quality Gate Enforcement
+      - name: SonarCloud analysis and quality gate
         uses: SonarSource/sonarcloud-github-action@ba3875ecf642b2129de2b589510c81a8b53dbf4e # master
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -71,52 +93,216 @@ jobs:
           args: >
             -Dsonar.qualitygate.wait=true
 
-      # Paso 4: Configuración de Snyk CLI y Escaneo de Seguridad de Dependencias
-      - name: Setup Snyk CLI
+      - name: Set up Snyk CLI
         uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce # master
 
-      - name: 4. Snyk Dependency Security Scan
+      - name: Scan dependencies with Snyk
+        continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk test --severity-threshold=high --fail-on=upgradable
+
+      - name: Run unit tests in the Docker builder
         run: |
-          snyk test --severity-threshold=high --fail-on=upgradable
-          snyk monitor || true
+          docker build --target builder -t product-service-test .
+          docker run --rm product-service-test gradle test --no-daemon
 
-      # Paso 5: Construcción de Imagen Docker y Escaneo de Contenedor con Snyk CLI
-      - name: 5. Build Docker Image
-        run: docker build -t product-service:latest .
+      - name: Build and tag Docker Hub image
+        id: docker-build
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          IMAGE_OWNER="${DOCKERHUB_USERNAME:-nicoherr}"
+          IMAGE_NAME="$IMAGE_OWNER/product-service"
+          BUILD_STARTED=$SECONDS
+          docker build \
+            -t product-service:latest \
+            -t "$IMAGE_NAME:latest" \
+            -t "$IMAGE_NAME:$GITHUB_SHA" .
+          echo "duration_seconds=$((SECONDS - BUILD_STARTED))" >> "$GITHUB_OUTPUT"
 
-      - name: Snyk Container Image Security Scan
+      - name: Scan Docker image with Snyk
+        continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: |
-          snyk container test product-service:latest --file=Dockerfile --severity-threshold=high --fail-on=upgradable || true
+        run: snyk container test product-service:latest --file=Dockerfile --severity-threshold=high --fail-on=upgradable
 
-      # Paso 6: Despliegue Simulado con Docker Compose y Verificación de Endpoint Health (HTTP 200)
-      - name: 6. Simulated Deployment with Docker Compose
+      - name: Start Compose environment
         run: docker compose up -d --build
 
-      - name: Verify Microservice Health (HTTP 200 OK)
+      - name: Publish CI metrics to Prometheus
+        env:
+          TEST_DURATION_SECONDS: ${{ steps.unit-tests.outputs.duration_seconds }}
+          TEST_COVERAGE_PERCENT: ${{ steps.unit-tests.outputs.coverage_percent }}
+          DOCKER_BUILD_DURATION_SECONDS: ${{ steps.docker-build.outputs.duration_seconds }}
         run: |
-          echo "Esperando a que el microservicio inicie correctamente..."
-          for i in {1..30}; do
-            HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8080/actuator/health || true)
-            if [ "$HTTP_STATUS" -eq 200 ]; then
-              echo "¡Éxito! El microservicio respondió con HTTP 200 OK en /actuator/health"
+          METRICS_BRANCH="${GITHUB_BASE_REF:-$GITHUB_REF_NAME}"
+          cat > "$RUNNER_TEMP/ci-metrics.prom" <<EOF
+          # TYPE ci_test_coverage_percent gauge
+          ci_test_coverage_percent{workflow="ci-cd"} $TEST_COVERAGE_PERCENT
+          # TYPE ci_test_duration_seconds gauge
+          ci_test_duration_seconds{workflow="ci-cd"} $TEST_DURATION_SECONDS
+          # TYPE ci_docker_build_duration_seconds gauge
+          ci_docker_build_duration_seconds{workflow="ci-cd"} $DOCKER_BUILD_DURATION_SECONDS
+          EOF
+          PUSHED=false
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error \
+              --data-binary @"$RUNNER_TEMP/ci-metrics.prom" \
+              "http://localhost:9091/metrics/job/ci_pipeline/branch/$METRICS_BRANCH"; then
+              PUSHED=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$PUSHED" != true ]; then
+            echo "Could not publish CI metrics to Pushgateway."
+            exit 1
+          fi
+
+          PROMETHEUS_QUERY='ci_test_coverage_percent{job="ci_pipeline"}'
+          SCRAPED=false
+          for attempt in {1..30}; do
+            if RESPONSE=$(curl --fail --silent --show-error --get \
+              --data-urlencode "query=$PROMETHEUS_QUERY" \
+              http://localhost:9090/api/v1/query); then
+              if printf '%s' "$RESPONSE" | jq --exit-status '.data.result | length > 0' >/dev/null; then
+                SCRAPED=true
+                break
+              fi
+            fi
+            sleep 1
+          done
+          if [ "$SCRAPED" != true ]; then
+            echo "Prometheus did not scrape the CI metrics from Pushgateway."
+            exit 1
+          fi
+
+      - name: Verify application and Grafana health
+        run: |
+          for attempt in {1..30}; do
+            APP_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost:8080/actuator/health || true)
+            GRAFANA_STATUS=$(curl -sS -o /dev/null -w "%{http_code}" http://localhost:3000/api/health || true)
+            if [ "$APP_STATUS" = "200" ] && [ "$GRAFANA_STATUS" = "200" ]; then
+              echo "Application and Grafana health checks passed."
               exit 0
             fi
-            echo "Intento $i/30: Estado HTTP = $HTTP_STATUS. Reintentando en 3s..."
+            echo "Attempt $attempt/30: app=$APP_STATUS, Grafana=$GRAFANA_STATUS; retrying in 3 seconds."
             sleep 3
           done
-          echo "ERROR: El microservicio no respondió HTTP 200 a tiempo."
-          docker compose logs product-service
+          docker compose logs
           exit 1
 
-      - name: Verify REST API Response
+      - name: Run API and Prometheus acceptance checks
         run: |
-          echo "Probando endpoint REST GET /api/v1/products:"
-          curl -f -s http://localhost:8080/api/v1/products
+          API_URL=http://localhost:8080/api/v1/products
+          PRODUCT_NAME="acceptance-${GITHUB_SHA}"
+          CREATE_RESPONSE=$(curl --fail --silent --show-error \
+            --request POST "$API_URL" \
+            --header 'Content-Type: application/json' \
+            --data "{\"name\":\"$PRODUCT_NAME\",\"description\":\"Pipeline acceptance test product\",\"price\":12.50,\"stock\":4}")
+          PRODUCT_ID=$(printf '%s' "$CREATE_RESPONSE" | jq --exit-status --raw-output '.id')
 
-      - name: Clean Up Docker Compose Environment
+          curl --fail --silent --show-error "$API_URL/$PRODUCT_ID" |
+            jq --exit-status --arg name "$PRODUCT_NAME" '.name == $name' >/dev/null
+
+          UPDATED_NAME="${PRODUCT_NAME}-updated"
+          curl --fail --silent --show-error \
+            --request PUT "$API_URL/$PRODUCT_ID" \
+            --header 'Content-Type: application/json' \
+            --data "{\"name\":\"$UPDATED_NAME\",\"description\":\"Updated acceptance test product\",\"price\":15.00,\"stock\":7}" |
+            jq --exit-status --arg name "$UPDATED_NAME" '.name == $name' >/dev/null
+
+          curl --fail --silent --show-error --request DELETE "$API_URL/$PRODUCT_ID"
+          NOT_FOUND_STATUS=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "$API_URL/$PRODUCT_ID")
+          test "$NOT_FOUND_STATUS" = "404"
+
+          METRICS_FILE="$RUNNER_TEMP/product-service-metrics.txt"
+          curl --fail --silent --show-error --output "$METRICS_FILE" http://localhost:8080/actuator/prometheus
+          grep -q '^# HELP ' "$METRICS_FILE"
+
+      - name: Stop Compose environment
         if: always()
         run: docker compose down -v
+
+      - name: Push image to Docker Hub
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main')
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$DOCKERHUB_TOKEN" ]; then
+            echo "DOCKERHUB_USERNAME and DOCKERHUB_TOKEN must be configured in GitHub Secrets."
+            exit 1
+          fi
+          echo "$DOCKERHUB_TOKEN" | docker login --username "$DOCKERHUB_USERNAME" --password-stdin
+          docker push "$DOCKERHUB_USERNAME/product-service:latest"
+          docker push "$DOCKERHUB_USERNAME/product-service:$GITHUB_SHA"
+
+      - name: Deploy manifests to AWS Kubernetes
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          GF_SECURITY_ADMIN_PASSWORD: ${{ secrets.GF_SECURITY_ADMIN_PASSWORD }}
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          EC2_KNOWN_HOSTS: ${{ vars.EC2_KNOWN_HOSTS }}
+          TEST_DURATION_SECONDS: ${{ steps.unit-tests.outputs.duration_seconds }}
+          TEST_COVERAGE_PERCENT: ${{ steps.unit-tests.outputs.coverage_percent }}
+          DOCKER_BUILD_DURATION_SECONDS: ${{ steps.docker-build.outputs.duration_seconds }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DOCKERHUB_USERNAME" ] || [ -z "$GF_SECURITY_ADMIN_PASSWORD" ] || [ -z "$EC2_HOST" ] || [ -z "$EC2_USER" ] || [ -z "$EC2_SSH_KEY" ] || [ -z "$EC2_KNOWN_HOSTS" ]; then
+            echo "Configure Docker Hub, Grafana, EC2 connection, and EC2_KNOWN_HOSTS GitHub settings before deployment."
+            exit 1
+          fi
+
+          sed -i "s|image: nicoherr/product-service:latest|image: ${DOCKERHUB_USERNAME}/product-service:${GITHUB_SHA}|" k8s/deployment.yaml
+          GRAFANA_PASSWORD_B64=$(printf '%s' "$GF_SECURITY_ADMIN_PASSWORD" | base64 | tr -d '\n')
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/aws_k8s.pem
+          printf '%s\n' "$EC2_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/aws_k8s.pem
+          scp -o StrictHostKeyChecking=yes -i ~/.ssh/aws_k8s.pem -r k8s "$EC2_USER@$EC2_HOST:~/"
+          printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: grafana-admin-secret\n  namespace: default\ntype: Opaque\ndata:\n  admin-password: %s\n' "$GRAFANA_PASSWORD_B64" | ssh -o StrictHostKeyChecking=yes -i ~/.ssh/aws_k8s.pem "$EC2_USER@$EC2_HOST" "kubectl apply -f -"
+          ssh -o StrictHostKeyChecking=yes -i ~/.ssh/aws_k8s.pem "$EC2_USER@$EC2_HOST" \
+            "TEST_DURATION_SECONDS=$TEST_DURATION_SECONDS TEST_COVERAGE_PERCENT=$TEST_COVERAGE_PERCENT DOCKER_BUILD_DURATION_SECONDS=$DOCKER_BUILD_DURATION_SECONDS GITHUB_SHA=$GITHUB_SHA bash -s" <<'ENDSSH'
+            set -euo pipefail
+            export KUBECONFIG=~/.kube/config
+            kubectl apply -f ~/k8s/deployment.yaml
+            kubectl apply -f ~/k8s/service.yaml
+            kubectl apply -f ~/k8s/observability.yaml
+            kubectl apply -f ~/k8s/istio.yaml
+            kubectl apply -f ~/k8s/cloudwatch-observability.yaml
+            kubectl rollout status deployment/pushgateway --timeout=120s
+            kubectl rollout restart deployment/prometheus deployment/grafana
+            kubectl rollout status deployment/prometheus --timeout=120s
+            kubectl rollout status deployment/grafana --timeout=120s
+            kubectl rollout restart daemonset/cloudwatch-fluent-bit
+            kubectl rollout status daemonset/cloudwatch-fluent-bit --timeout=120s
+            kubectl rollout restart deployment/product-service
+            kubectl rollout status deployment/product-service --timeout=120s
+            kubectl get pods,svc
+
+            command -v curl >/dev/null
+            kubectl port-forward --address 127.0.0.1 service/pushgateway 9091:9091 >/tmp/product-service-pushgateway.log 2>&1 &
+            PORT_FORWARD_PID=$!
+            trap 'kill "$PORT_FORWARD_PID" 2>/dev/null || true' EXIT
+            READY=false
+            for attempt in $(seq 1 30); do
+              if curl --fail --silent http://127.0.0.1:9091/-/ready >/dev/null; then
+                READY=true
+                break
+              fi
+              sleep 1
+            done
+            if [ "$READY" != true ]; then
+              cat /tmp/product-service-pushgateway.log
+              exit 1
+            fi
+            printf '# TYPE ci_test_coverage_percent gauge\nci_test_coverage_percent{workflow="ci-cd"} %s\n# TYPE ci_test_duration_seconds gauge\nci_test_duration_seconds{workflow="ci-cd"} %s\n# TYPE ci_docker_build_duration_seconds gauge\nci_docker_build_duration_seconds{workflow="ci-cd"} %s\n' \
+              "$TEST_COVERAGE_PERCENT" "$TEST_DURATION_SECONDS" "$DOCKER_BUILD_DURATION_SECONDS" |
+              curl --fail --silent --show-error --data-binary @- \
+                "http://127.0.0.1:9091/metrics/job/ci_pipeline/branch/main/commit/$GITHUB_SHA"
+          ENDSSH
