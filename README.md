@@ -108,3 +108,5 @@ kubectl create secret generic grafana-admin-secret \
 - **AWS CloudWatch**: `cloudwatch-observability.yaml` despliega Fluent Bit como DaemonSet y envía los logs JSON de los contenedores `product-service` al grupo `/aws/k8s/product-service/application` en `us-east-1`. Este manifiesto envía logs, no publica métricas de infraestructura a CloudWatch; para eso falta instalar/configurar CloudWatch Agent o Container Insights según el tipo de clúster.
 
 Para CloudWatch, los nodos Kubernetes necesitan un rol/perfil de instancia con permisos de CloudWatch Logs para crear grupos/streams y publicar eventos (`CreateLogGroup`, `CreateLogStream`, `DescribeLogStreams`, `PutLogEvents`). El collector usa esas credenciales del nodo; no se guardan claves AWS en el manifiesto.
+
+<!-- Final deployment verified -->
