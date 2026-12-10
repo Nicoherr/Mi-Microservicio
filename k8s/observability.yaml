@@ -13,6 +13,61 @@ data:
         scrape_interval: 5s
         static_configs:
           - targets: ['product-service:8080']
+      - job_name: 'pushgateway'
+        honor_labels: true
+        static_configs:
+          - targets: ['pushgateway:9091']
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pushgateway
+  namespace: default
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pushgateway
+  template:
+    metadata:
+      labels:
+        app: pushgateway
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: pushgateway
+          image: prom/pushgateway:v1.10.0
+          ports:
+            - containerPort: 9091
+              name: http
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "100m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 65534
+            capabilities:
+              drop:
+                - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pushgateway
+  namespace: default
+spec:
+  type: ClusterIP
+  ports:
+    - port: 9091
+      targetPort: 9091
+      name: http
+  selector:
+    app: pushgateway
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -126,15 +181,6 @@ spec:
                 secretKeyRef:
                   name: grafana-admin-secret
                   key: admin-password
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: grafana-admin-secret
-  namespace: default
-type: Opaque
-stringData:
-  admin-password: "admin"
 ---
 apiVersion: v1
 kind: Service

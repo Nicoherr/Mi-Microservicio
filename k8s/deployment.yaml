@@ -16,6 +16,7 @@ spec:
       labels:
         app: product-service
       annotations:
+        sidecar.istio.io/inject: "true"
         prometheus.io/scrape: "true"
         prometheus.io/path: "/actuator/prometheus"
         prometheus.io/port: "8080"
@@ -28,7 +29,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: product-service
-          image: ghcr.io/nicoherr/mi-microservicio:latest
+          image: nicoherr/product-service:latest
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
@@ -69,3 +70,23 @@ spec:
             capabilities:
               drop:
                 - ALL
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: product-service-hpa
+  namespace: default
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: product-service
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
