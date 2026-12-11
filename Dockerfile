@@ -17,7 +17,7 @@ COPY --chown=gradle:gradle src src
 RUN gradle bootJar --max-workers=2 --no-daemon -x test
 
 # Stage 2: Runtime image lightweight & secure
-FROM eclipse-temurin:17-jre-alpine AS runner
+FROM eclipse-temurin:25-jre-alpine AS runner
 WORKDIR /app
 
 # Aplicar parches de seguridad de Alpine publicados después de la imagen base (ej. sqlite-libs)
