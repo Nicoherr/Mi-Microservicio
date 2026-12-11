@@ -10,11 +10,11 @@ ENTRYPOINT []
 
 # Copy gradle configuration files first for caching
 COPY --chown=gradle:gradle build.gradle.kts settings.gradle.kts ./
-RUN gradle dependencies --no-daemon || true
+RUN gradle dependencies --max-workers=2 --no-daemon || true
 
 # Copy source code and build bootJar
 COPY --chown=gradle:gradle src src
-RUN gradle bootJar --no-daemon -x test
+RUN gradle bootJar --max-workers=2 --no-daemon -x test
 
 # Stage 2: Runtime image lightweight & secure
 FROM eclipse-temurin:17-jre-alpine AS runner

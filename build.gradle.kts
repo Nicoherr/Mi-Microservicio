@@ -19,6 +19,7 @@ extra["tomcat.version"] = "10.1.61"
 extra["micrometer.version"] = "1.16.7"
 
 repositories {
+    maven("https://maven-central.storage-download.googleapis.com/maven2/")
     mavenCentral()
 }
 
