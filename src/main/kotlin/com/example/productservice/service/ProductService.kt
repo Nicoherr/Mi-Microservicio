@@ -25,7 +25,8 @@ class ProductService(
 
     @Transactional(readOnly = true)
     fun searchProductsByName(name: String): List<ProductResponse> {
-        log.info("Buscando productos que contengan en el nombre: {}", name)
+        // No se registra el texto ingresado por el usuario para evitar log injection (Sonar kotlinsecurity:S5145)
+        log.info("Buscando productos por nombre (longitud del criterio: {})", name.length)
         return productRepository.findByNameContainingIgnoreCase(name).map { it.toResponse() }
     }
 

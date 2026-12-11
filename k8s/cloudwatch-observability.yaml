@@ -42,10 +42,21 @@ spec:
       labels:
         app.kubernetes.io/name: cloudwatch-fluent-bit
     spec:
+      # Fluent Bit solo lee /var/log del nodo y envía a CloudWatch; no necesita la API de Kubernetes
+      automountServiceAccountToken: false
       containers:
         - name: fluent-bit
           image: public.ecr.aws/aws-observability/aws-for-fluent-bit:2.32.2
           imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+              ephemeral-storage: "64Mi"
+            limits:
+              memory: "200Mi"
+              cpu: "200m"
+              ephemeral-storage: "128Mi"
           command:
             - /fluent-bit/bin/fluent-bit
           args:
