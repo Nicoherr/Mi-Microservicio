@@ -282,8 +282,8 @@ jobs:
             kubectl rollout restart deployment/prometheus deployment/grafana
             kubectl rollout status deployment/prometheus --timeout=120s
             kubectl rollout status deployment/grafana --timeout=120s
-            kubectl rollout restart daemonset/cloudwatch-fluent-bit
-            kubectl rollout status daemonset/cloudwatch-fluent-bit --timeout=120s
+            kubectl rollout restart daemonset/cloudwatch-fluent-bit -n kube-system
+            kubectl rollout status daemonset/cloudwatch-fluent-bit -n kube-system --timeout=120s
             kubectl rollout restart deployment/product-service
             kubectl rollout status deployment/product-service --timeout=120s
             kubectl get pods,svc
