@@ -285,7 +285,7 @@ jobs:
             kubectl rollout restart daemonset/cloudwatch-fluent-bit -n kube-system
             kubectl rollout status daemonset/cloudwatch-fluent-bit -n kube-system --timeout=120s
             kubectl rollout restart deployment/product-service
-            kubectl rollout status deployment/product-service --timeout=120s
+            kubectl rollout status deployment/product-service --timeout=300s
             kubectl get pods,svc
 
             command -v curl >/dev/null
