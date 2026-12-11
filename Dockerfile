@@ -20,6 +20,9 @@ RUN gradle bootJar --no-daemon -x test
 FROM eclipse-temurin:17-jre-alpine AS runner
 WORKDIR /app
 
+# Aplicar parches de seguridad de Alpine publicados después de la imagen base (ej. sqlite-libs)
+RUN apk upgrade --no-cache
+
 # Create non-root user and group
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
