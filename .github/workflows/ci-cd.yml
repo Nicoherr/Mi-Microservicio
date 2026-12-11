@@ -96,8 +96,10 @@ jobs:
       - name: Set up Snyk CLI
         uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce # master
 
+      # Bloqueante: una vulnerabilidad high/critical con parche disponible detiene el pipeline
+      # antes de publicar la imagen o desplegar. Las excepciones justificadas y con vencimiento
+      # se gestionan en .snyk.
       - name: Scan dependencies with Snyk
-        continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: snyk test --severity-threshold=high --fail-on=upgradable
@@ -121,11 +123,12 @@ jobs:
             -t "$IMAGE_NAME:$GITHUB_SHA" .
           echo "duration_seconds=$((SECONDS - BUILD_STARTED))" >> "$GITHUB_OUTPUT"
 
+      # Bloqueante para el sistema operativo de la imagen. Las dependencias Java ya se evalúan
+      # en el paso anterior aplicando la política .snyk, por eso se excluyen aquí (--exclude-app-vulns).
       - name: Scan Docker image with Snyk
-        continue-on-error: true
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk container test product-service:latest --file=Dockerfile --severity-threshold=high --fail-on=upgradable
+        run: snyk container test product-service:latest --file=Dockerfile --exclude-app-vulns --severity-threshold=high --fail-on=upgradable
 
       - name: Start Compose environment
         run: docker compose up -d --build

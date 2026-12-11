@@ -55,22 +55,89 @@ docker build --target builder -t product-service-test .
 docker run --rm product-service-test gradle test --no-daemon
 ```
 
-## Git Flow y convenciones
+## Estrategia de branching
 
-- `main`: rama de producción; recibe cambios mediante pull request desde `develop` o `hotfix/*`.
-- `develop`: rama de integración; recibe pull requests desde `feature/*`.
-- `feature/*`: ramas de trabajo creadas desde `develop`.
-- `hotfix/*`: correcciones urgentes creadas desde `main`; se integran en `main` y se sincronizan con `develop`.
+### Modelos evaluados
 
-Usar Conventional Commits, por ejemplo `feat(product): add category field`, `fix(api): handle missing product`, `test: add controller coverage`, `docs: update deployment guide` y `ci: publish Docker image`.
+| Modelo | Cómo funciona | Ventajas en equipos cloud | Desventajas | Cuándo conviene |
+|---|---|---|---|---|
+| **Git Flow** | Ramas permanentes `main` y `develop`; ramas temporales `feature/*`, `release/*` y `hotfix/*`. | Separa con claridad producción e integración; los hotfix no arrastran trabajo sin terminar; cada rama tiene un pipeline distinto (integración vs. despliegue). | Más ramas y merges que mantener; ciclos de integración más largos; riesgo de que `develop` y `main` diverjan. | Releases versionados, ambientes separados (staging/producción) y equipos que aprenden un flujo controlado. |
+| **GitHub Flow** | Una sola rama permanente (`main`); cada cambio en una rama corta que se integra vía PR y se despliega. | Simple; feedback rápido; encaja con despliegue continuo. | No hay ambiente de integración previo a producción; exige una suite de pruebas y monitoreo muy confiables. | Equipos con CD maduro que despliegan varias veces al día. |
+| **Trunk-Based Development** | Todos integran en `trunk`/`main` al menos una vez al día, con ramas de horas o feature flags. | Mínimos conflictos de merge; máxima velocidad de integración continua. | Requiere feature flags, alta cobertura de pruebas y disciplina; un error llega rápido a producción. | Equipos experimentados con pipelines muy rápidos y alta madurez DevOps. |
 
-### Protección recomendada para `main`
+### Modelo elegido: Git Flow (sin ramas `release/*`)
+
+Se eligió **Git Flow** por las siguientes razones técnicas:
+
+1. **Dos ambientes con pipelines distintos.** Un `push` a `develop` ejecuta pruebas, análisis (SonarCloud, Snyk, Gitleaks) y publica la imagen en Docker Hub; solo un `push` a `main` despliega al clúster Kubernetes en AWS. `develop` actúa como ambiente de integración y `main` como producción, algo que GitHub Flow y Trunk-Based no separan.
+2. **Hotfix aislados.** Una corrección urgente (por ejemplo `hotfix/fix-status-404`) sale desde `main` y llega a producción sin incluir features aún no validadas en `develop`.
+3. **Trazabilidad para la evaluación y auditoría.** Cada cambio queda asociado a una rama con nombre descriptivo, un PR y una ejecución del pipeline, por lo que se puede rastrear desde el commit hasta la imagen `product-service:<SHA>` desplegada.
+4. **Tamaño del equipo.** Con un equipo pequeño y un ciclo de entregas por evaluación, el costo extra de Git Flow es bajo; Trunk-Based exigiría feature flags y una madurez de pruebas que no aportan valor en este contexto.
+
+No se usan ramas `release/*`: el proyecto no mantiene varias versiones en paralelo, así que el PR `develop → main` cumple ese rol.
+
+### Propósito y uso de cada rama
+
+| Rama | Se crea desde | Se integra en | Propósito | Pipeline |
+|---|---|---|---|---|
+| `main` | — (permanente) | — | Código en producción. Solo recibe PR. | CI completo + push a Docker Hub + despliegue a Kubernetes (AWS). |
+| `develop` | `main` (permanente) | `main` vía PR | Integración de features ya revisadas. | CI completo + push a Docker Hub (`latest` y SHA). |
+| `feature/<descripcion>` | `develop` | `develop` vía PR | Desarrollo de una funcionalidad o cambio no urgente. | CI en el PR (tests, SonarCloud, Snyk, Compose). |
+| `hotfix/<descripcion>` | `main` | `main` vía PR y luego `develop` | Corrección urgente de producción. | CI en el PR; despliegue al integrar en `main`. |
+
+Nombres en minúsculas y separados por guiones, describiendo el cambio: `feature/filtro-busqueda`, `feature/validacion-datos`, `hotfix/fix-status-404`.
+
+### Flujo de trabajo
+
+```bash
+# Nueva funcionalidad
+git switch develop && git pull
+git switch -c feature/filtro-busqueda
+git commit -m "feat(product): agregar endpoint de búsqueda por nombre"
+git push -u origin feature/filtro-busqueda
+# Abrir PR feature/filtro-busqueda -> develop; integrar cuando el CI esté en verde y haya aprobación
+
+# Release a producción
+# Abrir PR develop -> main; el merge dispara el despliegue a Kubernetes
+
+# Hotfix
+git switch main && git pull
+git switch -c hotfix/fix-status-404
+git commit -m "fix(exception): retornar 404 cuando el producto no existe"
+git push -u origin hotfix/fix-status-404
+# PR hotfix/fix-status-404 -> main; después sincronizar main -> develop
+```
+
+### Convenciones de commits
+
+Se usa [Conventional Commits](https://www.conventionalcommits.org/): `<tipo>(<alcance>): <descripción en imperativo>`.
+
+| Tipo | Uso | Ejemplo |
+|---|---|---|
+| `feat` | Nueva funcionalidad | `feat(product): agregar campo categoría` |
+| `fix` | Corrección de error | `fix(api): manejar producto inexistente` |
+| `test` | Pruebas | `test: agregar cobertura al controlador` |
+| `docs` | Documentación | `docs: actualizar guía de despliegue` |
+| `ci` | Pipeline / GitHub Actions | `ci: publicar imagen en Docker Hub` |
+| `security` / `chore(deps)` | Dependencias y seguridad | `security(deps): actualizar Spring Boot` |
+
+El cuerpo del commit explica el *porqué* del cambio y las decisiones de configuración cuando no son evidentes.
+
+### Reglas de pull requests
+
+- Todo cambio a `develop` o `main` entra mediante PR; no se hace push directo.
+- El PR debe tener el pipeline en verde (tests, SonarCloud Quality Gate, Snyk, pruebas de aceptación en Compose) y al menos una aprobación de otra persona del equipo.
+- Título en formato Conventional Commits y descripción con qué cambia, por qué y cómo se probó.
+- Después de integrar un `hotfix/*` en `main`, abrir un PR `main → develop` para que `develop` no pierda la corrección.
+- Las ramas temporales se eliminan después del merge.
+
+### Protección de ramas
 
 Configurar Branch Protection en GitHub para requerir pull request antes de integrar, al menos una aprobación, resolución de conversaciones y aprobación de todos los checks obligatorios de CI (tests, SonarCloud Quality Gate, Snyk y validaciones de Compose). Impedir force-push y borrado de la rama. Ajustar el número de aprobaciones según la política del repositorio.
 
 ## CI/CD
 
-El workflow vigente es `.github/workflows/ci-cd.yml` y se ejecuta en `push` y `pull_request` a `develop` y `main`. Ejecuta Gitleaks, pruebas Gradle/JaCoCo y pruebas dentro del builder Docker, SonarCloud con Quality Gate y Snyk; construye y escanea la imagen; levanta Compose y verifica health, un flujo CRUD de aceptación y métricas. Publica cobertura JaCoCo y duración de tests/build en Pushgateway para mostrarlas en Grafana. En `push` a `develop` o `main` publica `DOCKERHUB_USERNAME/product-service` con tags `latest` y el SHA del commit. Solo en `push` a `main` copia los manifiestos y despliega por SSH al clúster Kubernetes de AWS usando el SHA de la imagen, y publica las métricas CI en el Pushgateway del clúster.
+El workflow vigente es `.github/workflows/ci-cd.yml` y se ejecuta en `push` y `pull_request` a `develop` y `main`. Ejecuta Gitleaks, pruebas Gradle/JaCoCo y pruebas dentro del builder Docker, SonarCloud con Quality Gate y Snyk (dependencias e imagen; ambos escaneos bloquean el pipeline ante vulnerabilidades high/critical con parche disponible); construye y escanea la imagen; levanta Compose y verifica health, un flujo CRUD de aceptación y métricas. Publica cobertura JaCoCo y duración de tests/build en Pushgateway para mostrarlas en Grafana. En `push` a `develop` o `main` publica `DOCKERHUB_USERNAME/product-service` con tags `latest` y el SHA del commit. Solo en `push` a `main` copia los manifiestos y despliega por SSH al clúster Kubernetes de AWS usando el SHA de la imagen, y publica las métricas CI en el Pushgateway del clúster.
 
 Configurar en GitHub Actions Secrets los valores `SONAR_TOKEN`, `SNYK_TOKEN`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`, `EC2_HOST`, `EC2_USER`, `EC2_SSH_KEY` y `GF_SECURITY_ADMIN_PASSWORD`. Si el repositorio pertenece a una organización, configurar también `GITLEAKS_LICENSE`. Configurar además la Actions Variable `EC2_KNOWN_HOSTS` con la clave pública del host SSH, obtenida y verificada por un canal confiable. El manifiesto de Deployment usa `nicoherr/product-service:latest` como valor base; el workflow lo sustituye por el nombre configurado y el SHA del commit. En el despliegue a AWS, el workflow crea/actualiza el Secret de Kubernetes de Grafana con `GF_SECURITY_ADMIN_PASSWORD`, sin incluirlo en los manifiestos.
 
